@@ -8,6 +8,8 @@ from src.decision_binding import (
 )
 from src.resolution_gate import evaluate_resolution_eligibility
 
+from unittest.mock import patch
+
 
 PACKET = {
     "review_status": "PENDING_MANUAL_REVIEW",
@@ -370,6 +372,68 @@ class TestResolutionGate(unittest.TestCase):
         self.assertEqual(
             result["reason"],
             "APPROVAL_CONTEXT_MISMATCH"
+        )
+
+    
+    def test_unauthorized_customer_blocked(self):
+        changed = {
+            **self.customer_record,
+            "actor_id": "user-002",
+        }
+
+        result = self.evaluate(
+            customer_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "CUSTOMER_NOT_TICKET_OWNER"
+        )
+
+    def test_cross_tenant_operator_blocked(self):
+        changed = {
+            **self.operator_record,
+            "actor_id": "operator-002",
+        }
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "OPERATOR_TENANT_ACCESS_DENIED"
+        )
+
+    def test_unknown_operator_blocked(self):
+        changed = {
+            **self.operator_record,
+            "actor_id": "operator-999",
+        }
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "OPERATOR_NOT_FOUND"
+        )
+
+    def test_authorization_unavailable_blocks_resolution(self):
+        with patch(
+            "src.approval_authorization.load_json",
+            side_effect=OSError("Registry unavailable"),
+        ):
+            result = self.evaluate()
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "AUTHORIZATION_DATA_UNAVAILABLE"
         )
 
 

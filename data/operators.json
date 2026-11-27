@@ -1,0 +1,27 @@
+
+[
+    {
+        "actor_id": "operator-001",
+        "role": "SUPPORT_OPERATOR",
+        "active": true,
+        "tenant_ids": ["tenant-001"]
+    },
+    {
+        "actor_id": "operator-002",
+        "role": "SUPPORT_OPERATOR",
+        "active": true,
+        "tenant_ids": ["tenant-002"]
+    },
+    {
+        "actor_id": "operator-003",
+        "role": "SUPPORT_OPERATOR",
+        "active": false,
+        "tenant_ids": ["tenant-001"]
+    },
+    {
+        "actor_id": "operator-004",
+        "role": "SUPPORT_VIEWER",
+        "active": true,
+        "tenant_ids": ["tenant-001"]
+    }
+]

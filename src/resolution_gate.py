@@ -1,5 +1,5 @@
-
 try:
+    from src.approval_authorization import authorize_approval_pair
     from src.approval_records import validate_approval_pair
     from src.decision_binding import (
         get_ticket_id,
@@ -7,6 +7,7 @@ try:
         verify_bound_decision,
     )
 except ImportError:  # pragma: no cover
+    from approval_authorization import authorize_approval_pair
     from approval_records import validate_approval_pair
     from decision_binding import (
         get_ticket_id,
@@ -81,6 +82,16 @@ def evaluate_resolution_eligibility(
 
     if not approval_validation["valid"]:
         return blocked(approval_validation["reason"])
+
+        # Verify actor permissions against trusted data.
+    authorization = authorize_approval_pair(
+        ticket_id=ticket_id,
+        customer_actor_id=customer_record["actor_id"],
+        operator_actor_id=operator_record["actor_id"],
+    )
+
+    if not authorization["authorized"]:
+        return blocked(authorization["reason"])
 
     # Eligibility check only. No state mutation.
     return {
