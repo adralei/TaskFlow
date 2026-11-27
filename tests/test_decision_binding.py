@@ -1,18 +1,10 @@
-
-import sys
 import unittest
 from copy import deepcopy
-from pathlib import Path
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
-
-from decision_binding import (
+from src.decision_binding import (
     build_bound_decision,
     verify_bound_decision,
 )
-
 
 PACKET = {
     "review_status": "PENDING_MANUAL_REVIEW",

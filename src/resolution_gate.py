@@ -1,6 +1,7 @@
-
-from decision_binding import verify_bound_decision
-
+try:
+    from src.decision_binding import verify_bound_decision
+except ImportError:  # pragma: no cover
+    from decision_binding import verify_bound_decision
 
 def evaluate_resolution_eligibility(
     event: dict,

@@ -1,15 +1,8 @@
-
-import sys
 import unittest
 from copy import deepcopy
-from pathlib import Path
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
-
-from review_decision import build_review_decision
-from decision_verification import (
+from src.review_decision import build_review_decision
+from src.decision_verification import (
     verify_decision_against_review
 )
 
