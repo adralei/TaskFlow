@@ -1,15 +1,27 @@
+
 try:
-    from src.decision_binding import verify_bound_decision
+    from src.approval_records import validate_approval_pair
+    from src.decision_binding import (
+        get_ticket_id,
+        packet_fingerprint,
+        verify_bound_decision,
+    )
 except ImportError:  # pragma: no cover
-    from decision_binding import verify_bound_decision
+    from approval_records import validate_approval_pair
+    from decision_binding import (
+        get_ticket_id,
+        packet_fingerprint,
+        verify_bound_decision,
+    )
+
 
 def evaluate_resolution_eligibility(
     event: dict,
     claim_request: dict,
     packet: dict,
     packet_id: str,
-    customer_confirmed: bool,
-    operator_approved: bool,
+    customer_record: dict | None = None,
+    operator_record: dict | None = None,
 ) -> dict:
 
     def blocked(reason):
@@ -19,16 +31,12 @@ def evaluate_resolution_eligibility(
             "ticket_updated": False,
         }
 
-    # These inputs must originate from trusted,
-    # authenticated application workflows.
-    if (
-        type(customer_confirmed) is not bool
-        or type(operator_approved) is not bool
-    ):
-        return blocked("INVALID_APPROVAL_INPUT")
+    # Reject primitive or malformed approval inputs.
+    for record in (customer_record, operator_record):
+        if record is not None and not isinstance(record, dict):
+            return blocked("INVALID_APPROVAL_INPUT")
 
-    # Verify the decision against its evidence,
-    # ticket and original review packet.
+    # Verify the decision against its original context.
     verification = verify_bound_decision(
         event,
         claim_request,
@@ -39,8 +47,7 @@ def evaluate_resolution_eligibility(
     if not verification["matches"]:
         return blocked("DECISION_VERIFICATION_FAILED")
 
-    # Evidence support is required, but alone
-    # is not enough to resolve a ticket.
+    # Evidence support is necessary but not sufficient.
     if event.get("verdict") != "SUPPORTED":
         return blocked("REVIEW_NOT_SUPPORTED")
 
@@ -52,14 +59,30 @@ def evaluate_resolution_eligibility(
     if ticket_status != "open":
         return blocked("TICKET_NOT_OPEN")
 
-    if not customer_confirmed:
+    # Both structured approvals are mandatory.
+    if customer_record is None:
         return blocked("CUSTOMER_CONFIRMATION_REQUIRED")
 
-    if not operator_approved:
+    if operator_record is None:
         return blocked("OPERATOR_APPROVAL_REQUIRED")
 
-    # This is ONLY a precondition check.
-    # No ticket data is modified.
+    # Derive the expected context from the verified packet.
+    ticket_id = get_ticket_id(packet)
+    packet_sha256 = packet_fingerprint(packet)
+
+    # Approval records must match the same ticket and packet.
+    approval_validation = validate_approval_pair(
+        customer_record=customer_record,
+        operator_record=operator_record,
+        ticket_id=ticket_id,
+        packet_id=packet_id,
+        packet_sha256=packet_sha256,
+    )
+
+    if not approval_validation["valid"]:
+        return blocked(approval_validation["reason"])
+
+    # Eligibility check only. No state mutation.
     return {
         "eligible": True,
         "reason": "PRECONDITIONS_MET",

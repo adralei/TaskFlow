@@ -1,15 +1,12 @@
-
-import sys
 import unittest
 from copy import deepcopy
-from pathlib import Path
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
-
-from decision_binding import build_bound_decision
-from resolution_gate import evaluate_resolution_eligibility
+from src.approval_records import create_approval_record
+from src.decision_binding import (
+    build_bound_decision,
+    packet_fingerprint,
+)
+from src.resolution_gate import evaluate_resolution_eligibility
 
 
 PACKET = {
@@ -48,12 +45,12 @@ CLAIM_REQUEST = {
 
 class TestResolutionGate(unittest.TestCase):
 
+
     def setUp(self):
         self.packet = deepcopy(PACKET)
         self.claim_request = deepcopy(CLAIM_REQUEST)
 
-        # This is synthetic test data.
-        # It is NOT an actual human approval.
+        # Synthetic review decision.
         self.event = build_bound_decision(
             self.claim_request,
             self.packet,
@@ -65,22 +62,46 @@ class TestResolutionGate(unittest.TestCase):
             reviewer_id="test-reviewer",
         )
 
+        packet_hash = packet_fingerprint(self.packet)
+
+        # Synthetic customer approval.
+        self.customer_record = create_approval_record(
+            approval_type="CUSTOMER",
+            actor_id="customer-001",
+            ticket_id="TCK-001",
+            packet_id="packet-001",
+            packet_sha256=packet_hash,
+        )
+
+        # Synthetic operator approval.
+        self.operator_record = create_approval_record(
+            approval_type="OPERATOR",
+            actor_id="operator-001",
+            ticket_id="TCK-001",
+            packet_id="packet-001",
+            packet_sha256=packet_hash,
+        )
+
     def evaluate(self, **overrides):
         arguments = {
             "event": self.event,
             "claim_request": self.claim_request,
             "packet": self.packet,
             "packet_id": "packet-001",
-            "customer_confirmed": True,
-            "operator_approved": True,
+            "customer_record": self.customer_record,
+            "operator_record": self.operator_record,
         }
 
         arguments.update(overrides)
 
-        return evaluate_resolution_eligibility(
+        result = evaluate_resolution_eligibility(
             **arguments
         )
 
+        self.assertFalse(result["ticket_updated"])
+
+        return result
+   
     def test_all_preconditions_met(self):
         result = self.evaluate()
 
@@ -111,11 +132,13 @@ class TestResolutionGate(unittest.TestCase):
             "REVIEW_NOT_SUPPORTED"
         )
 
+    
     def test_customer_confirmation_required(self):
         result = self.evaluate(
-            customer_confirmed=False
+            customer_record=None
         )
 
+        self.assertFalse(result["eligible"])
         self.assertEqual(
             result["reason"],
             "CUSTOMER_CONFIRMATION_REQUIRED"
@@ -123,23 +146,31 @@ class TestResolutionGate(unittest.TestCase):
 
     def test_operator_approval_required(self):
         result = self.evaluate(
-            operator_approved=False
+            operator_record=None
         )
 
+        self.assertFalse(result["eligible"])
         self.assertEqual(
             result["reason"],
             "OPERATOR_APPROVAL_REQUIRED"
         )
 
     def test_invalid_approval_input_rejected(self):
-        result = self.evaluate(
-            customer_confirmed="true"
-        )
+        for field in ("customer_record", "operator_record"):
+            for invalid_value in (True, False, "true", 1, []):
+                with self.subTest(
+                    field=field,
+                    value=invalid_value
+                ):
+                    result = self.evaluate(
+                        **{field: invalid_value}
+                    )
 
-        self.assertEqual(
-            result["reason"],
-            "INVALID_APPROVAL_INPUT"
-        )
+                    self.assertFalse(result["eligible"])
+                    self.assertEqual(
+                        result["reason"],
+                        "INVALID_APPROVAL_INPUT"
+                    )
 
     def test_changed_packet_blocked(self):
         updated = deepcopy(self.packet)
@@ -188,6 +219,157 @@ class TestResolutionGate(unittest.TestCase):
         self.assertEqual(
             result["reason"],
             "TICKET_NOT_OPEN"
+        )
+
+    
+    def test_wrong_approval_ticket_blocked(self):
+        changed = {
+            **self.customer_record,
+            "ticket_id": "TCK-002",
+        }
+
+        result = self.evaluate(
+            customer_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "APPROVAL_CONTEXT_MISMATCH"
+        )
+
+    def test_wrong_approval_packet_blocked(self):
+        changed = {
+            **self.operator_record,
+            "packet_id": "packet-002",
+        }
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "APPROVAL_CONTEXT_MISMATCH"
+        )
+
+    def test_wrong_approval_hash_blocked(self):
+        changed = {
+            **self.customer_record,
+            "packet_sha256": "b" * 64,
+        }
+
+        result = self.evaluate(
+            customer_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "APPROVAL_CONTEXT_MISMATCH"
+        )
+
+    def test_same_approval_actor_blocked(self):
+        changed = {
+            **self.operator_record,
+            "actor_id": self.customer_record["actor_id"],
+        }
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "SAME_ACTOR"
+        )
+
+    def test_duplicate_approval_event_blocked(self):
+        changed = {
+            **self.operator_record,
+            "event_id": self.customer_record["event_id"],
+        }
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "DUPLICATE_APPROVAL_EVENT"
+        )
+
+    def test_swapped_approval_roles_blocked(self):
+        result = self.evaluate(
+            customer_record=self.operator_record,
+            operator_record=self.customer_record,
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "APPROVAL_TYPE_MISMATCH"
+        )
+
+    def test_false_approval_blocked(self):
+        changed = {
+            **self.customer_record,
+            "approved": False,
+        }
+
+        result = self.evaluate(
+            customer_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "INVALID_APPROVAL_RECORD"
+        )
+
+    def test_incomplete_approval_record_blocked(self):
+        changed = deepcopy(self.operator_record)
+        del changed["actor_id"]
+
+        result = self.evaluate(
+            operator_record=changed
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "INVALID_APPROVAL_RECORD"
+        )
+
+    def test_stale_approvals_blocked_after_new_review(self):
+        updated_packet = deepcopy(self.packet)
+        updated_packet["account_evidence"]["member_count"] = 4
+
+        # Create a new valid decision for the updated packet.
+        updated_event = build_bound_decision(
+            self.claim_request,
+            updated_packet,
+            "packet-001",
+            {
+                "verdict": "SUPPORTED",
+                "reason": "Synthetic updated review.",
+            },
+            reviewer_id="test-reviewer",
+        )
+
+        # Keep the original approval records.
+        result = self.evaluate(
+            event=updated_event,
+            packet=updated_packet,
+        )
+
+        self.assertFalse(result["eligible"])
+        self.assertEqual(
+            result["reason"],
+            "APPROVAL_CONTEXT_MISMATCH"
         )
 
 
