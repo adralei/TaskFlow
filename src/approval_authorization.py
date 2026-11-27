@@ -61,98 +61,94 @@ def load_operator_registry() -> dict:
     return registry
 
 
-def authorize_approval_pair(
+def _denied(reason: str) -> dict:
+    return {
+        "authorized": False,
+        "reason": reason,
+    }
+
+
+def _valid_identity(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _authorize_actors(
     ticket_id: str,
-    customer_actor_id: str,
-    operator_actor_id: str,
+    customer_actor_id: str | None = None,
+    operator_actor_id: str | None = None,
 ) -> dict:
 
-    def denied(reason):
-        return {
-            "authorized": False,
-            "reason": reason,
-        }
-
-    # Reject invalid identity inputs.
-    for value in (
-        ticket_id,
-        customer_actor_id,
-        operator_actor_id,
-    ):
-        if not isinstance(value, str) or not value.strip():
-            return denied("INVALID_AUTHORIZATION_INPUT")
-
-    if customer_actor_id == operator_actor_id:
-        return denied("SAME_ACTOR")
-
     try:
-        # Load authoritative ticket context.
         ticket = get_ticket(ticket_id)
 
         if ticket is None:
-            return denied("TICKET_NOT_FOUND")
+            return _denied("TICKET_NOT_FOUND")
 
         tenant_id = ticket["tenant_id"]
 
         if (
             ticket["ticket_id"] != ticket_id
-            or not isinstance(tenant_id, str)
-            or not tenant_id.strip()
+            or not _valid_identity(tenant_id)
         ):
-            return denied("INVALID_AUTHORIZATION_DATA")
+            return _denied("INVALID_AUTHORIZATION_DATA")
 
-        # Only the ticket owner may confirm resolution.
-        if ticket["customer_id"] != customer_actor_id:
-            return denied("CUSTOMER_NOT_TICKET_OWNER")
+        # Customer authorization.
+        if customer_actor_id is not None:
 
-        # Confirm that the customer is still a tenant member.
-        account = get_account(tenant_id)
+            if ticket["customer_id"] != customer_actor_id:
+                return _denied("CUSTOMER_NOT_TICKET_OWNER")
 
-        if account is None:
-            return denied("ACCOUNT_NOT_FOUND")
+            account = get_account(tenant_id)
 
-        if account["tenant_id"] != tenant_id:
-            return denied("INVALID_AUTHORIZATION_DATA")
+            if account is None:
+                return _denied("ACCOUNT_NOT_FOUND")
 
-        users = account["users"]
+            if account["tenant_id"] != tenant_id:
+                return _denied("INVALID_AUTHORIZATION_DATA")
 
-        if not isinstance(users, list):
-            return denied("INVALID_AUTHORIZATION_DATA")
+            users = account["users"]
 
-        if any(not isinstance(user, dict) for user in users):
-            return denied("INVALID_AUTHORIZATION_DATA")
+            if not isinstance(users, list):
+                return _denied("INVALID_AUTHORIZATION_DATA")
 
-        matching_users = [
-            user
-            for user in users
-            if user["user_id"] == customer_actor_id
-        ]
+            if any(
+                not isinstance(user, dict)
+                for user in users
+            ):
+                return _denied("INVALID_AUTHORIZATION_DATA")
 
-        if not matching_users:
-            return denied("CUSTOMER_NOT_TENANT_MEMBER")
+            matching_users = [
+                user
+                for user in users
+                if user["user_id"] == customer_actor_id
+            ]
 
-        if len(matching_users) != 1:
-            return denied("INVALID_AUTHORIZATION_DATA")
+            if not matching_users:
+                return _denied("CUSTOMER_NOT_TENANT_MEMBER")
 
-        # Load operator permissions from the registry.
-        registry = load_operator_registry()
+            if len(matching_users) != 1:
+                return _denied("INVALID_AUTHORIZATION_DATA")
 
-        operator = registry.get(operator_actor_id)
+        # Operator authorization.
+        if operator_actor_id is not None:
 
-        if operator is None:
-            return denied("OPERATOR_NOT_FOUND")
+            registry = load_operator_registry()
+            operator = registry.get(operator_actor_id)
 
-        if not operator.active:
-            return denied("OPERATOR_INACTIVE")
+            if operator is None:
+                return _denied("OPERATOR_NOT_FOUND")
 
-        if operator.role != "SUPPORT_OPERATOR":
-            return denied("OPERATOR_ROLE_NOT_ALLOWED")
+            if not operator.active:
+                return _denied("OPERATOR_INACTIVE")
 
-        if tenant_id not in operator.tenant_ids:
-            return denied("OPERATOR_TENANT_ACCESS_DENIED")
+            if operator.role != "SUPPORT_OPERATOR":
+                return _denied("OPERATOR_ROLE_NOT_ALLOWED")
+
+            if tenant_id not in operator.tenant_ids:
+                return _denied("OPERATOR_TENANT_ACCESS_DENIED")
 
     except OSError:
-        return denied("AUTHORIZATION_DATA_UNAVAILABLE")
+        return _denied("AUTHORIZATION_DATA_UNAVAILABLE")
 
     except (
         ValueError,
@@ -160,9 +156,69 @@ def authorize_approval_pair(
         KeyError,
         AttributeError,
     ):
-        return denied("INVALID_AUTHORIZATION_DATA")
+        return _denied("INVALID_AUTHORIZATION_DATA")
 
     return {
         "authorized": True,
         "reason": "APPROVAL_ACTORS_AUTHORIZED",
     }
+
+
+def authorize_approval_actor(
+    ticket_id: str,
+    actor_id: str,
+    approval_type: str,
+) -> dict:
+
+    if (
+        not _valid_identity(ticket_id)
+        or not _valid_identity(actor_id)
+        or approval_type not in ("CUSTOMER", "OPERATOR")
+    ):
+        return _denied("INVALID_AUTHORIZATION_INPUT")
+
+    if approval_type == "CUSTOMER":
+        result = _authorize_actors(
+            ticket_id=ticket_id,
+            customer_actor_id=actor_id,
+        )
+
+    else:
+        result = _authorize_actors(
+            ticket_id=ticket_id,
+            operator_actor_id=actor_id,
+        )
+
+    if not result["authorized"]:
+        return result
+
+    return {
+        "authorized": True,
+        "reason": "APPROVAL_ACTOR_AUTHORIZED",
+    }
+
+
+def authorize_approval_pair(
+    ticket_id: str,
+    customer_actor_id: str,
+    operator_actor_id: str,
+) -> dict:
+
+    if not all(
+        _valid_identity(value)
+        for value in (
+            ticket_id,
+            customer_actor_id,
+            operator_actor_id,
+        )
+    ):
+        return _denied("INVALID_AUTHORIZATION_INPUT")
+
+    if customer_actor_id == operator_actor_id:
+        return _denied("SAME_ACTOR")
+
+    return _authorize_actors(
+        ticket_id=ticket_id,
+        customer_actor_id=customer_actor_id,
+        operator_actor_id=operator_actor_id,
+    )
