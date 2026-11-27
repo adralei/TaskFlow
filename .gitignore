@@ -2,3 +2,8 @@
 .env
 __pycache__/
 *.pyc
+# Local approval database
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
