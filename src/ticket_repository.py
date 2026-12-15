@@ -15,8 +15,10 @@ from pydantic import (
 
 try:
     from src.decision_binding import packet_fingerprint
+    from src.read_ticket import use_ticket_reader
 except ImportError:  # pragma: no cover
     from decision_binding import packet_fingerprint
+    from read_ticket import use_ticket_reader
 
 
 DEFAULT_TICKET_FILE = (
@@ -409,6 +411,98 @@ class TicketRepository:
             return None
 
         return snapshot["ticket"]
+
+
+
+    def _read_ticket_by_id(
+        self,
+        connection,
+        ticket_id: str,
+    ) -> dict | None:
+
+        row = connection.execute(
+            """
+            SELECT
+                ticket_id,
+                tenant_id,
+                status,
+                version,
+                ticket_json,
+                ticket_sha256
+            FROM tickets
+            WHERE ticket_id = ?
+            """,
+            (ticket_id,),
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        return self._decode_row(row)["ticket"]
+
+    @contextmanager
+    def bind_reader(
+        self,
+        *,
+        connection,
+    ):
+
+        if not isinstance(
+            connection,
+            sqlite3.Connection,
+        ):
+            raise TicketRepositoryError(
+                "INVALID_DATABASE_CONNECTION"
+            )
+
+        if not connection.in_transaction:
+            raise TicketRepositoryError(
+                "TRANSACTION_REQUIRED"
+            )
+
+        database_rows = connection.execute(
+            "PRAGMA database_list"
+        ).fetchall()
+
+        main_database = next(
+            (
+                row[2]
+                for row in database_rows
+                if row[1] == "main"
+            ),
+            None,
+        )
+
+        if (
+            not main_database
+            or Path(main_database).resolve()
+                != self.db_path
+        ):
+            raise TicketRepositoryError(
+                "DATABASE_CONTEXT_MISMATCH"
+            )
+
+        def reader(ticket_id):
+
+            if not connection.in_transaction:
+                raise TicketRepositoryError(
+                    "TRANSACTION_REQUIRED"
+                )
+
+            try:
+                return self._read_ticket_by_id(
+                    connection,
+                    ticket_id,
+                )
+
+            except sqlite3.Error as exc:
+                raise TicketRepositoryError(
+                    "TICKET_STORE_UNAVAILABLE"
+                ) from exc
+
+        with use_ticket_reader(reader):
+            yield
+
 
     def _resolve_in_transaction(
         self,
