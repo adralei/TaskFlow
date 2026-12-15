@@ -2,7 +2,8 @@
 import json
 import sqlite3
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from uuid import UUID
 
@@ -52,6 +53,13 @@ class ApprovalStore:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path).resolve()
 
+        self._active_connection: ContextVar[
+            sqlite3.Connection | None
+        ] = ContextVar(
+            "approval_store_connection",
+            default=None,
+        )
+
     def _connect(self, create=False):
 
         if create:
@@ -73,6 +81,86 @@ class ApprovalStore:
         )
 
         return connection
+
+    @contextmanager
+    def bind_reader(
+        self,
+        *,
+        connection: sqlite3.Connection,
+    ):
+
+        if not isinstance(
+            connection,
+            sqlite3.Connection,
+        ):
+            raise ValueError(
+                "INVALID_DATABASE_CONNECTION"
+            )
+
+        if not connection.in_transaction:
+            raise ValueError(
+                "TRANSACTION_REQUIRED"
+            )
+
+        database_rows = connection.execute(
+            "PRAGMA database_list"
+        ).fetchall()
+
+        main_database = next(
+            (
+                row[2]
+                for row in database_rows
+                if row[1] == "main"
+            ),
+            None,
+        )
+
+        if (
+            not main_database
+            or Path(main_database).resolve()
+                != self.db_path
+        ):
+            raise ValueError(
+                "DATABASE_CONTEXT_MISMATCH"
+            )
+
+        if connection.row_factory is not sqlite3.Row:
+            raise ValueError(
+                "INVALID_CONNECTION_ROW_FACTORY"
+            )
+
+        token = self._active_connection.set(
+            connection
+        )
+
+        try:
+            yield
+
+        finally:
+            self._active_connection.reset(token)
+
+    @contextmanager
+    def _evaluation_connection(self):
+
+        connection = self._active_connection.get()
+
+        if connection is not None:
+
+            if not connection.in_transaction:
+                raise sqlite3.OperationalError(
+                    "Active transaction required."
+                )
+
+            yield connection
+
+            return
+
+        with closing(
+            self._connect()
+        ) as connection:
+
+            yield connection
+
 
     def initialize(self):
 
@@ -146,6 +234,11 @@ class ApprovalStore:
                 "record": None,
                 "ticket_updated": False,
             }
+
+        if self._active_connection.get() is not None:
+            return rejected(
+                "APPROVAL_WRITE_DURING_BOUND_READ"
+            )
 
         try:
             decision_id, decision_hash = (
@@ -266,9 +359,7 @@ class ApprovalStore:
             return blocked("INVALID_DECISION_CONTEXT")
 
         try:
-            with closing(
-                self._connect()
-            ) as connection:
+            with self._evaluation_connection() as connection:
 
                 rows = connection.execute(
                     """
