@@ -215,6 +215,38 @@ class ApprovalStore:
                 END;
             """)
 
+    @contextmanager
+    def _issuance_connection(
+        self,
+        supplied_connection=None,
+    ):
+
+        if supplied_connection is not None:
+
+            if (
+                self._active_connection.get()
+                is not supplied_connection
+                or not supplied_connection.in_transaction
+            ):
+                raise ValueError(
+                    "INVALID_APPROVAL_TRANSACTION"
+                )
+
+            # The application owns this transaction.
+            yield supplied_connection
+
+            return
+
+        # Standalone approval issuance.
+        with closing(
+            self._connect()
+        ) as connection, connection:
+
+            connection.execute("BEGIN IMMEDIATE")
+
+            yield connection
+
+
     def issue(
         self,
         *,
@@ -227,6 +259,29 @@ class ApprovalStore:
         packet_id: str,
     ) -> dict:
 
+        return self._issue(
+            principal=principal,
+            approval_type=approval_type,
+            confirmed=confirmed,
+            event=event,
+            claim_request=claim_request,
+            packet=packet,
+            packet_id=packet_id,
+        )
+
+    def _issue(
+        self,
+        *,
+        principal: AuthenticatedActor,
+        approval_type: str,
+        confirmed: bool,
+        event: dict,
+        claim_request: dict,
+        packet: dict,
+        packet_id: str,
+        _connection: sqlite3.Connection | None = None,
+    ) -> dict:
+
         def rejected(reason):
             return {
                 "success": False,
@@ -235,7 +290,10 @@ class ApprovalStore:
                 "ticket_updated": False,
             }
 
-        if self._active_connection.get() is not None:
+        if (
+            _connection is None
+            and self._active_connection.get() is not None
+        ):
             return rejected(
                 "APPROVAL_WRITE_DURING_BOUND_READ"
             )
@@ -275,12 +333,9 @@ class ApprovalStore:
         record_hash = packet_fingerprint(record)
 
         try:
-            with closing(
-                self._connect()
-            ) as connection, connection:
-
-                # Serialize competing approval writers.
-                connection.execute("BEGIN IMMEDIATE")
+            with self._issuance_connection(
+                _connection
+            ) as connection:
 
                 existing = connection.execute(
                     """
